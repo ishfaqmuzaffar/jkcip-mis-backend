@@ -135,8 +135,13 @@ export class PortalSyncService implements OnModuleInit {
           const rows = await this.fetchPage(n);
           rowsThisPass += rows.length;
           // Each application is written once per run, however often it is served.
-          const fresh = rows.filter((r) => r && r.id != null && !seen.has(r.id));
-          fresh.forEach((r) => seen.add(r.id));
+          const fresh: any[] = [];
+          for (const r of rows) {
+            if (r && r.id != null && !seen.has(r.id)) {
+              seen.add(r.id);
+              fresh.push(r);
+            }
+          }
           if (fresh.length) {
             const counts = await mapping.upsertPortalRows(this.prisma, fresh.map((r) => mapping.mapPortalRecord(r, schemeFor)));
             totals.created += counts.created;

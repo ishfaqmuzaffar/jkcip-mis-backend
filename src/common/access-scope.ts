@@ -36,12 +36,13 @@ export function beneficiaryScope(user?: RequestUser): Prisma.BeneficiaryWhereInp
 }
 
 /** Same rule as beneficiaryScope, as a SQL condition for raw aggregate queries. */
-export function beneficiaryScopeSql(user?: RequestUser): Prisma.Sql {
+export function beneficiaryScopeSql(user?: RequestUser, alias?: string): Prisma.Sql {
   if (isProjectWide(user)) return Prisma.sql`TRUE`;
+  const col = (name: string) => Prisma.raw(alias ? `${alias}."${name}"` : `"${name}"`);
   if (user!.accessLevel === AccessLevel.PIU) {
-    return user!.piu ? Prisma.sql`agency = ${user!.piu}` : Prisma.sql`FALSE`;
+    return user!.piu ? Prisma.sql`${col('agency')} = ${user!.piu}` : Prisma.sql`FALSE`;
   }
-  return user!.district ? Prisma.sql`district = ${user!.district}` : Prisma.sql`FALSE`;
+  return user!.district ? Prisma.sql`${col('district')} = ${user!.district}` : Prisma.sql`FALSE`;
 }
 
 export function projectScope(user?: RequestUser): Prisma.ProjectWhereInput {
