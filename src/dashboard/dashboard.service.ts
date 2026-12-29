@@ -7,12 +7,17 @@ import {
   SchemeStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import { RequestUser, approvalScope, beneficiaryScope, projectScope } from '../common/access-scope';
 
 @Injectable()
 export class DashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getStats() {
+  // Every figure is limited to the signed-in user's tier (see common/access-scope).
+  async getStats(user?: RequestUser) {
+    const b = beneficiaryScope(user);
+    const p = projectScope(user);
+    const a = approvalScope(user);
     const [
       totalUsers,
       activeUsers,
@@ -31,28 +36,31 @@ export class DashboardService {
       schemeFinancials,
       projectFinancials,
       beneficiaryFinancials,
+      approvedApplications,
     ] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.user.count({ where: { status: 'ACTIVE' } }),
       this.prisma.user.count({ where: { status: 'INACTIVE' } }),
       this.prisma.scheme.count(),
       this.prisma.scheme.count({ where: { status: SchemeStatus.ACTIVE } }),
-      this.prisma.project.count(),
-      this.prisma.project.count({ where: { status: ProjectStatus.ONGOING } }),
-      this.prisma.project.count({ where: { status: ProjectStatus.COMPLETED } }),
-      this.prisma.beneficiary.count(),
-      this.prisma.beneficiary.count({ where: { status: BeneficiaryStatus.SUPPORTED } }),
-      this.prisma.approval.count({ where: { status: ApprovalStatus.PENDING } }),
-      this.prisma.approval.count({ where: { status: ApprovalStatus.APPROVED } }),
-      this.prisma.approval.count({ where: { status: ApprovalStatus.REJECTED } }),
-      this.prisma.approval.count({ where: { priority: PriorityLevel.CRITICAL } }),
+      this.prisma.project.count({ where: p }),
+      this.prisma.project.count({ where: { AND: [p, { status: ProjectStatus.ONGOING }] } }),
+      this.prisma.project.count({ where: { AND: [p, { status: ProjectStatus.COMPLETED }] } }),
+      this.prisma.beneficiary.count({ where: b }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { status: BeneficiaryStatus.SUPPORTED }] } }),
+      this.prisma.approval.count({ where: { AND: [a, { status: ApprovalStatus.PENDING }] } }),
+      this.prisma.approval.count({ where: { AND: [a, { status: ApprovalStatus.APPROVED }] } }),
+      this.prisma.approval.count({ where: { AND: [a, { status: ApprovalStatus.REJECTED }] } }),
+      this.prisma.approval.count({ where: { AND: [a, { priority: PriorityLevel.CRITICAL }] } }),
       this.prisma.scheme.aggregate({
         _sum: { budget: true, utilizedBudget: true, targetBeneficiaries: true, achievedBeneficiaries: true },
       }),
       this.prisma.project.aggregate({
+        where: p,
         _sum: { budget: true, utilizedBudget: true, targetCount: true, achievedCount: true, beneficiaryCount: true },
       }),
-      this.prisma.beneficiary.aggregate({ _sum: { sanctionedAmount: true } }),
+      this.prisma.beneficiary.aggregate({ where: b, _sum: { sanctionedAmount: true } }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { applicationStatus: 'APPROVED' }] } }),
     ]);
 
     return {
@@ -79,7 +87,8 @@ export class DashboardService {
       },
       targets: {
         schemeTargetBeneficiaries: schemeFinancials._sum.targetBeneficiaries ?? 0,
-        schemeAchievedBeneficiaries: schemeFinancials._sum.achievedBeneficiaries ?? 0,
+        // Approved applications within the user's scope (scheme totals are project-wide).
+        schemeAchievedBeneficiaries: approvedApplications,
         projectTargetCount: projectFinancials._sum.targetCount ?? 0,
         projectAchievedCount: projectFinancials._sum.achievedCount ?? 0,
         projectBeneficiaryCount: projectFinancials._sum.beneficiaryCount ?? 0,
@@ -87,26 +96,29 @@ export class DashboardService {
     };
   }
 
-  async getOverview() {
-    const [schemesByStatus, projectsByStatus, approvalsByStatus, beneficiariesByStatus, projectPriorityMix] =
-      await Promise.all([
-        this.groupCountsBySchemeStatus(),
-        this.groupCountsByProjectStatus(),
-        this.groupCountsByApprovalStatus(),
-        this.groupCountsByBeneficiaryStatus(),
-        this.groupCountsByProjectPriority(),
-      ]);
-
+  async getOverview(user?: RequestUser) {
+    const b = beneficiaryScope(user);
+    const p = projectScope(user);
+    const a = approvalScope(user);
+    const count = (rows: any[], key: string, field: string) =>
+      rows.map((r) => ({ [key]: r[key], count: r._count[field] }));
+    const [schemes, projects, approvals, beneficiaries, priorities] = await Promise.all([
+      this.prisma.scheme.groupBy({ by: ['status'], _count: { status: true } }),
+      this.prisma.project.groupBy({ by: ['status'], where: p, _count: { status: true } }),
+      this.prisma.approval.groupBy({ by: ['status'], where: a, _count: { status: true } }),
+      this.prisma.beneficiary.groupBy({ by: ['status'], where: b, _count: { status: true } }),
+      this.prisma.project.groupBy({ by: ['priority'], where: p, _count: { priority: true } }),
+    ]);
     return {
-      schemesByStatus,
-      projectsByStatus,
-      approvalsByStatus,
-      beneficiariesByStatus,
-      projectPriorityMix,
+      schemesByStatus: count(schemes, 'status', 'status'),
+      projectsByStatus: count(projects, 'status', 'status'),
+      approvalsByStatus: count(approvals, 'status', 'status'),
+      beneficiariesByStatus: count(beneficiaries, 'status', 'status'),
+      projectPriorityMix: count(priorities, 'priority', 'priority'),
     };
   }
 
-  async getRecentActivity() {
+  async getRecentActivity(user?: RequestUser) {
     const [schemes, projects, beneficiaries, approvals] = await Promise.all([
       this.prisma.scheme.findMany({
         take: 5,
@@ -114,68 +126,58 @@ export class DashboardService {
         select: { id: true, title: true, code: true, status: true, department: true, createdAt: true },
       }),
       this.prisma.project.findMany({
+        where: projectScope(user),
         take: 5,
         orderBy: { createdAt: 'desc' },
         select: { id: true, name: true, code: true, status: true, department: true, district: true, createdAt: true },
       }),
       this.prisma.beneficiary.findMany({
+        where: beneficiaryScope(user),
         take: 5,
         orderBy: { createdAt: 'desc' },
         select: {
-          id: true,
-          fullName: true,
-          referenceNumber: true,
-          status: true,
-          district: true,
-          isYouth: true,
-          isWoman: true,
-          isBpl: true,
-          createdAt: true,
+          id: true, fullName: true, referenceNumber: true, status: true, district: true,
+          isYouth: true, isWoman: true, isBpl: true, createdAt: true,
         },
       }),
       this.prisma.approval.findMany({
+        where: approvalScope(user),
         take: 5,
         orderBy: { createdAt: 'desc' },
         select: { id: true, title: true, referenceNo: true, status: true, department: true, createdAt: true },
       }),
     ]);
-
     return { schemes, projects, beneficiaries, approvals };
   }
 
-  async getDistrictPerformance() {
+  // Aggregated in the database: loading every beneficiary row to count them
+  // took the whole register (80,000+ rows) into memory on each call.
+  async getDistrictPerformance(user?: RequestUser) {
     const [projectRows, beneficiaryRows] = await Promise.all([
       this.prisma.project.findMany({
+        where: projectScope(user),
         select: {
-          district: true,
-          budget: true,
-          utilizedBudget: true,
-          targetCount: true,
-          achievedCount: true,
-          beneficiaryCount: true,
-          status: true,
+          district: true, budget: true, utilizedBudget: true, targetCount: true,
+          achievedCount: true, beneficiaryCount: true, status: true,
         },
       }),
-      this.prisma.beneficiary.findMany({
-        select: {
-          district: true,
-          isYouth: true,
-          isWoman: true,
-          isBpl: true,
-          isGeneral: true,
-          sanctionedAmount: true,
-        },
+      this.prisma.beneficiary.groupBy({
+        by: ['district', 'isYouth', 'isWoman', 'isBpl', 'isGeneral'],
+        where: beneficiaryScope(user),
+        _count: { _all: true },
+        _sum: { sanctionedAmount: true },
       }),
     ]);
 
     const districtMap = new Map<string, any>();
+    const bucketFor = (district: string | null) => {
+      const key = district || 'Unknown';
+      if (!districtMap.has(key)) districtMap.set(key, this.createDistrictBucket(key));
+      return districtMap.get(key);
+    };
 
     for (const row of projectRows) {
-      const key = row.district || 'Unknown';
-      if (!districtMap.has(key)) {
-        districtMap.set(key, this.createDistrictBucket(key));
-      }
-      const bucket = districtMap.get(key);
+      const bucket = bucketFor(row.district);
       bucket.totalProjects += 1;
       bucket.totalBudget += row.budget;
       bucket.utilizedBudget += row.utilizedBudget;
@@ -187,17 +189,14 @@ export class DashboardService {
     }
 
     for (const row of beneficiaryRows) {
-      const key = row.district || 'Unknown';
-      if (!districtMap.has(key)) {
-        districtMap.set(key, this.createDistrictBucket(key));
-      }
-      const bucket = districtMap.get(key);
-      bucket.totalBeneficiaries += 1;
-      bucket.sanctionedAmount += row.sanctionedAmount;
-      bucket.youth += row.isYouth ? 1 : 0;
-      bucket.women += row.isWoman ? 1 : 0;
-      bucket.bpl += row.isBpl ? 1 : 0;
-      bucket.general += row.isGeneral ? 1 : 0;
+      const bucket = bucketFor(row.district);
+      const n = row._count._all;
+      bucket.totalBeneficiaries += n;
+      bucket.sanctionedAmount += row._sum.sanctionedAmount ?? 0;
+      if (row.isYouth) bucket.youth += n;
+      if (row.isWoman) bucket.women += n;
+      if (row.isBpl) bucket.bpl += n;
+      if (row.isGeneral) bucket.general += n;
     }
 
     return Array.from(districtMap.values())
@@ -206,16 +205,17 @@ export class DashboardService {
         utilizationPercent: this.toPercent(item.utilizedBudget, item.totalBudget),
         achievementPercent: this.toPercent(item.achievedCount, item.targetCount),
       }))
-      .sort((a, b) => b.totalProjects - a.totalProjects || a.district.localeCompare(b.district));
+      .sort((a, b) => b.totalBeneficiaries - a.totalBeneficiaries || a.district.localeCompare(b.district));
   }
 
-  async getQuotaSummary() {
+  async getQuotaSummary(user?: RequestUser) {
+    const b = beneficiaryScope(user);
     const [total, youth, women, bpl, general] = await Promise.all([
-      this.prisma.beneficiary.count(),
-      this.prisma.beneficiary.count({ where: { isYouth: true } }),
-      this.prisma.beneficiary.count({ where: { isWoman: true } }),
-      this.prisma.beneficiary.count({ where: { isBpl: true } }),
-      this.prisma.beneficiary.count({ where: { isGeneral: true } }),
+      this.prisma.beneficiary.count({ where: b }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { isYouth: true }] } }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { isWoman: true }] } }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { isBpl: true }] } }),
+      this.prisma.beneficiary.count({ where: { AND: [b, { isGeneral: true }] } }),
     ]);
 
     return {
@@ -225,47 +225,6 @@ export class DashboardService {
       bpl: { count: bpl, percent: this.toPercent(bpl, total) },
       general: { count: general, percent: this.toPercent(general, total) },
     };
-  }
-
-  private async groupCountsBySchemeStatus() {
-    const rows = await this.prisma.scheme.groupBy({ by: ['status'], _count: { status: true } });
-    return this.toCountMap(rows, ['DRAFT', 'ACTIVE', 'CLOSED']);
-  }
-
-  private async groupCountsByProjectStatus() {
-    const rows = await this.prisma.project.groupBy({ by: ['status'], _count: { status: true } });
-    return this.toCountMap(rows, ['PLANNED', 'ONGOING', 'COMPLETED', 'ON_HOLD']);
-  }
-
-  private async groupCountsByApprovalStatus() {
-    const rows = await this.prisma.approval.groupBy({ by: ['status'], _count: { status: true } });
-    return this.toCountMap(rows, ['PENDING', 'APPROVED', 'REJECTED', 'RETURNED']);
-  }
-
-  private async groupCountsByBeneficiaryStatus() {
-    const rows = await this.prisma.beneficiary.groupBy({ by: ['status'], _count: { status: true } });
-    return this.toCountMap(rows, ['IDENTIFIED', 'VERIFIED', 'APPROVED', 'SUPPORTED']);
-  }
-
-  private async groupCountsByProjectPriority() {
-    const rows = await this.prisma.project.groupBy({ by: ['priority'], _count: { priority: true } });
-    return this.toCountMap(rows, ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], 'priority');
-  }
-
-  private toCountMap(
-    rows: Array<Record<string, any>>,
-    keys: string[],
-    fieldName = 'status',
-  ): Record<string, number> {
-    const result: Record<string, number> = {};
-    for (const key of keys) {
-      result[key] = 0;
-    }
-    for (const row of rows) {
-      const key = row[fieldName] as string;
-      result[key] = row._count?.[fieldName] ?? 0;
-    }
-    return result;
   }
 
   private createDistrictBucket(district: string) {

@@ -12,19 +12,19 @@ export class ProjectsController {
   constructor(private readonly projectsService: ProjectsService) {}
 
   @Get()
-  findAll() {
-    return this.projectsService.findAll();
+  findAll(@Req() req: any) {
+    return this.projectsService.findAll(req.user);
   }
 
   @Get('summary')
-  getSummary() {
-    return this.projectsService.getSummary();
+  getSummary(@Req() req: any) {
+    return this.projectsService.getSummary(req.user);
   }
 
   @Post()
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.DEPARTMENT_OFFICER, UserRole.DATA_ENTRY)
   create(@Body() createProjectDto: CreateProjectDto, @Req() req: any) {
-    return this.projectsService.create(createProjectDto, req.user?.userId);
+    return this.projectsService.create(createProjectDto, req.user?.userId, req.user);
   }
 
   @Patch(':id/status')
@@ -32,6 +32,7 @@ export class ProjectsController {
   updateStatus(
     @Param('id', ParseIntPipe) id: number,
     @Body() updateDto: UpdateProjectStatusDto,
+    @Req() req: any,
   ) {
     return this.projectsService.updateStatus(
       id,
@@ -40,6 +41,7 @@ export class ProjectsController {
       updateDto.description,
       updateDto.utilizedBudget,
       updateDto.achievedCount,
+      req.user,
     );
   }
 }

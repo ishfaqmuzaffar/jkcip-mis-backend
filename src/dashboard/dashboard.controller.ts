@@ -1,34 +1,33 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Req } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
+// Figures are limited to the signed-in user's tier (PMU / PIU / district).
 @Controller('dashboard')
-@UseGuards(JwtAuthGuard)
 export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
 
   @Get('stats')
-  getStats() {
-    return this.dashboardService.getStats();
+  getStats(@Req() req: any) {
+    return this.dashboardService.getStats(req.user);
   }
 
   @Get('overview')
-  getOverview() {
-    return this.dashboardService.getOverview();
+  getOverview(@Req() req: any) {
+    return this.dashboardService.getOverview(req.user);
   }
 
   @Get('recent-activity')
-  getRecentActivity() {
-    return this.dashboardService.getRecentActivity();
+  getRecentActivity(@Req() req: any) {
+    return this.dashboardService.getRecentActivity(req.user);
   }
 
   @Get('district-performance')
-  getDistrictPerformance() {
-    return this.dashboardService.getDistrictPerformance();
+  getDistrictPerformance(@Req() req: any) {
+    return this.dashboardService.getDistrictPerformance(req.user);
   }
 
   @Get('quota-summary')
-  getQuotaSummary() {
-    return this.dashboardService.getQuotaSummary();
+  getQuotaSummary(@Req() req: any) {
+    return this.dashboardService.getQuotaSummary(req.user);
   }
 }

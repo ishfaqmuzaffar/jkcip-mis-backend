@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import { PrismaService } from './prisma.service';
+import { PrismaModule } from './prisma.module';
+import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { DashboardModule } from './dashboard/dashboard.module';
@@ -16,10 +17,15 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { AWPBModule } from './awpb/awpb.module';
 import { SurveyModule } from './survey/survey.module';
 import { MprModule } from './mpr/mpr.module';
+import { PortalSyncModule } from './portal-sync/portal-sync.module';
+import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ScheduleModule.forRoot(),
+    PrismaModule,
+    AuditModule,
     AuthModule,
     UsersModule,
     DashboardModule,
@@ -32,9 +38,9 @@ import { MprModule } from './mpr/mpr.module';
     AWPBModule,
     SurveyModule,
     MprModule,
+    PortalSyncModule,
   ],
   providers: [
-    PrismaService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

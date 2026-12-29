@@ -3,6 +3,8 @@
 // Source of truth: https://jkcip.jk.gov.in (Quick Report page — Component > Sub-Component > Scheme,
 // each scheme's "Agency:" field is the implementing department). Verified against the portal's own
 // totals: 3 components, 9 sub-components, 56 + 16 + 12 = 84 schemes.
+// 2026-12-29: two schemes that appeared on the portal since then were appended
+// (HCS-28 Cherry, EPS-12 Processing unit - mini), giving 57 + 17 + 12 = 86.
 // Run AFTER seed.js:  node prisma/seed-components.js
 // Safe to run multiple times - uses upsert.
 const { PrismaClient } = require('@prisma/client');
@@ -141,8 +143,9 @@ async function main() {
     'Crop management and expansion - Others (Avocado)',
     'Crop management and expansion - Rejuvenation',
     'Entrepreneur led Orchard Management',
+    'Crop management and expansion - Cherry',
   ));
-  console.log('✅ Component 1: Climate Smart and Market Led Production (13+16+27 = 56 schemes)\n');
+  console.log('✅ Component 1: Climate Smart and Market Led Production (13+16+28 = 57 schemes)\n');
 
   // ─── COMPONENT 2: Agribusiness Ecosystem Development ────────────────────────
   const comp2 = await component('COMP-2', {
@@ -167,7 +170,8 @@ async function main() {
   await prisma.scheme.upsert({ where: { code: 'EPS-09' }, update: { title: 'Honey production & processing', department: AGENCY.AGRI, subComponentId: eps.id }, create: { title: 'Honey production & processing', code: 'EPS-09', department: AGENCY.AGRI, status: 'ACTIVE', budget: 0, utilizedBudget: 0, targetBeneficiaries: 0, achievedBeneficiaries: 0, subComponentId: eps.id } });
   await prisma.scheme.upsert({ where: { code: 'EPS-10' }, update: { title: 'MAP processing', department: AGENCY.AGRI, subComponentId: eps.id }, create: { title: 'MAP processing', code: 'EPS-10', department: AGENCY.AGRI, status: 'ACTIVE', budget: 0, utilizedBudget: 0, targetBeneficiaries: 0, achievedBeneficiaries: 0, subComponentId: eps.id } });
   await prisma.scheme.upsert({ where: { code: 'EPS-11' }, update: { title: 'Others', department: AGENCY.AGRI, subComponentId: eps.id }, create: { title: 'Others', code: 'EPS-11', department: AGENCY.AGRI, status: 'ACTIVE', budget: 0, utilizedBudget: 0, targetBeneficiaries: 0, achievedBeneficiaries: 0, subComponentId: eps.id } });
-  console.log('  ✓ EPS: 11 schemes');
+  await prisma.scheme.upsert({ where: { code: 'EPS-12' }, update: { title: 'Processing unit - mini', department: AGENCY.HPM, subComponentId: eps.id }, create: { title: 'Processing unit - mini', code: 'EPS-12', department: AGENCY.HPM, status: 'ACTIVE', budget: 0, utilizedBudget: 0, targetBeneficiaries: 0, achievedBeneficiaries: 0, subComponentId: eps.id } });
+  console.log('  ✓ EPS: 12 schemes');
 
   const iss = await subComponent('ISS', {
     name: 'Incubation and startup support',
@@ -182,7 +186,7 @@ async function main() {
     sortOrder: 3, componentId: comp2.id,
   });
   await schemes(mps.id, AGENCY.HPM, L('MPS', 'Brand Promotion', 'Branded Kiosks', 'Marketing Outlets'));
-  console.log('✅ Component 2: Agribusiness Ecosystem Development (11+2+3 = 16 schemes)\n');
+  console.log('✅ Component 2: Agribusiness Ecosystem Development (12+2+3 = 17 schemes)\n');
 
   // ─── COMPONENT 3: Support to vulnerable communities ──────────────────────────
   const comp3 = await component('COMP-3', {
@@ -231,7 +235,7 @@ async function main() {
   console.log(`🎉 Component structure complete!`);
   console.log(`   Components    : ${totalComponents} (expect 3)`);
   console.log(`   Sub-components: ${totalSubComponents} (expect 9)`);
-  console.log(`   Total schemes : ${totalSchemes} (expect 84)`);
+  console.log(`   Total schemes : ${totalSchemes} (expect 86)`);
 }
 
 main()

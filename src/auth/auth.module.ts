@@ -16,7 +16,7 @@ import { JwtStrategy } from './jwt.strategy';
       useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_SECRET'),
         signOptions: {
-          expiresIn: '7d',
+          expiresIn: '12h', // was 7d; shorter sessions per the RFP security requirements
         },
       }),
     }),

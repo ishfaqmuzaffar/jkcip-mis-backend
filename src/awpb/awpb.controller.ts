@@ -14,30 +14,31 @@ export class AWPBController {
     @Query('status') status?: string,
     @Query('financialYear') financialYear?: string,
     @Query('district') district?: string,
+    @Req() req?: any,
   ) {
-    return this.awpbService.findAll({ status, financialYear, district });
+    return this.awpbService.findAll({ status, financialYear, district }, req?.user);
   }
 
   @Get('summary')
-  getSummary() {
-    return this.awpbService.getSummary();
+  getSummary(@Req() req: any) {
+    return this.awpbService.getSummary(req.user);
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.awpbService.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    return this.awpbService.findOne(id, req.user);
   }
 
   @Post()
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.DEPARTMENT_OFFICER, UserRole.DATA_ENTRY)
   create(@Body() dto: any, @Req() req: any) {
-    return this.awpbService.create(dto, req.user?.userId);
+    return this.awpbService.create(dto, req.user?.userId, req.user);
   }
 
   @Patch(':id')
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.DEPARTMENT_OFFICER, UserRole.DATA_ENTRY)
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @Req() req: any) {
-    return this.awpbService.update(id, dto, req.user?.userId);
+    return this.awpbService.update(id, dto, req.user?.userId, req.user);
   }
 
   // Save all budget lines at once
@@ -48,7 +49,7 @@ export class AWPBController {
     @Body() body: { lines: any[] },
     @Req() req: any,
   ) {
-    return this.awpbService.upsertLines(id, body.lines, req.user?.userId);
+    return this.awpbService.upsertLines(id, body.lines, req.user?.userId, req.user);
   }
 
   // Approve / Reject / Return
@@ -59,6 +60,6 @@ export class AWPBController {
     @Body() body: { action: 'APPROVE' | 'REJECT' | 'RETURN'; comments: string },
     @Req() req: any,
   ) {
-    return this.awpbService.transition(id, body.action, body.comments, req.user?.userId, req.user?.role);
+    return this.awpbService.transition(id, body.action, body.comments, req.user?.userId, req.user?.role, req.user);
   }
 }

@@ -1,9 +1,11 @@
-import { Injectable, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, ConflictException, NotFoundException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { BeneficiaryStatus, ApplicationStatus, BeneficiaryCategory } from '@prisma/client';
+import { AccessLevel, BeneficiaryStatus, ApplicationStatus, BeneficiaryCategory, Prisma } from '@prisma/client';
+import { RequestUser, beneficiaryScope, beneficiaryScopeSql, isProjectWide } from '../common/access-scope';
+import { aadhaarColumns, hashAadhaar, normalizeAadhaar, stripAadhaar } from '../common/aadhaar';
 
 // District code map for UHID generation
-const DISTRICT_CODES: Record<string, string> = {
+export const DISTRICT_CODES: Record<string, string> = {
   'Srinagar': 'SRN', 'Baramulla': 'BRM', 'Budgam': 'BDG',
   'Anantnag': 'ANT', 'Kulgam': 'KLG', 'Pulwama': 'PLW',
   'Shopian': 'SHP', 'Ganderbal': 'GNL', 'Bandipora': 'BND',
@@ -13,23 +15,53 @@ const DISTRICT_CODES: Record<string, string> = {
   'Kishtwar': 'KSW', 'Ramban': 'RMB',
 };
 
+const LIST_INCLUDE = {
+  scheme: { select: { id: true, title: true, code: true } },
+  project: { select: { id: true, name: true } },
+} as const;
+
+const UPDATABLE_FIELDS = [
+  'fullName', 'gender', 'age', 'phone',
+  'district', 'block', 'village', 'latitude', 'longitude',
+  'landHolding', 'landType', 'khasraNumber',
+  'fpoName', 'fpoMemberId',
+  'isYouth', 'isWoman', 'isBpl', 'category',
+  'applicationStatus', 'status', 'sanctionedAmount', 'remarks',
+  'schemeId', 'projectId',
+] as const;
+
 @Injectable()
 export class BeneficiariesService {
   constructor(private readonly prisma: PrismaService) {}
 
+  // ── Access rules ─────────────────────────────────────────────────────────
+  /** District/field users may only record beneficiaries in their own district; PIU users in their agency. */
+  private applyOwnScope(data: any, user?: RequestUser) {
+    if (!user || isProjectWide(user)) return data;
+    if (user.accessLevel === AccessLevel.PIU) return { ...data, agency: user.piu };
+    return { ...data, district: user.district };
+  }
+
+  private async findInScope(id: number, user?: RequestUser) {
+    const row = await this.prisma.beneficiary.findFirst({ where: { AND: [{ id }, beneficiaryScope(user)] } });
+    if (!row) throw new NotFoundException('Beneficiary not found');
+    return row;
+  }
+
   // ── UHID Generation ──────────────────────────────────────────────────────
+  // Continues from the highest existing number for the prefix (counting rows
+  // could reuse a number after deletions).
   private async generateUHID(district?: string): Promise<string> {
     const year = new Date().getFullYear();
     const distCode = (district && DISTRICT_CODES[district]) ? DISTRICT_CODES[district] : 'UNK';
     const prefix = `JKCIP-${year}-${distCode}-`;
-
-    // Count existing UHIDs with this prefix to get next sequence
-    const count = await this.prisma.beneficiary.count({
+    const last = await this.prisma.beneficiary.findFirst({
       where: { uhid: { startsWith: prefix } },
+      orderBy: { uhid: 'desc' },
+      select: { uhid: true },
     });
-
-    const seq = String(count + 1).padStart(6, '0');
-    return `${prefix}${seq}`;
+    const next = last?.uhid ? parseInt(last.uhid.slice(prefix.length), 10) + 1 : 1;
+    return `${prefix}${String(next).padStart(6, '0')}`;
   }
 
   // ── Reference Number Generation ──────────────────────────────────────────
@@ -49,46 +81,35 @@ export class BeneficiariesService {
     excludeId?: number;
   }): Promise<{ isDuplicate: boolean; matches: any[] }> {
     const matches: any[] = [];
+    const notSelf = data.excludeId ? { id: { not: data.excludeId } } : {};
+    const select = { id: true, fullName: true, uhid: true, district: true, village: true };
 
-    // 1. Check by Aadhaar (definite duplicate)
-    if (data.aadhaarNumber) {
-      const byAadhaar = await this.prisma.beneficiary.findFirst({
-        where: {
-          aadhaarNumber: data.aadhaarNumber,
-          ...(data.excludeId ? { id: { not: data.excludeId } } : {}),
-        },
-        select: { id: true, fullName: true, uhid: true, district: true, village: true },
-      });
-      if (byAadhaar) {
-        matches.push({ ...byAadhaar, matchType: 'AADHAAR', confidence: 'HIGH' });
-      }
+    // 1. Aadhaar (definite duplicate) — matched on the keyed hash, never the number itself
+    const aadhaar = normalizeAadhaar(data.aadhaarNumber);
+    if (aadhaar) {
+      const byAadhaar = await this.prisma.beneficiary.findFirst({ where: { aadhaarHash: hashAadhaar(aadhaar), ...notSelf }, select });
+      if (byAadhaar) matches.push({ ...byAadhaar, matchType: 'AADHAAR', confidence: 'HIGH' });
     }
 
-    // 2. Check by name + village + district (likely duplicate)
+    // 2. Name + village + district (likely duplicate)
     if (data.fullName && data.district && data.village) {
       const byLocation = await this.prisma.beneficiary.findFirst({
         where: {
           fullName: { equals: data.fullName, mode: 'insensitive' },
           district: data.district,
           village: { equals: data.village, mode: 'insensitive' },
-          ...(data.excludeId ? { id: { not: data.excludeId } } : {}),
+          ...notSelf,
         },
-        select: { id: true, fullName: true, uhid: true, district: true, village: true },
+        select,
       });
       if (byLocation && !matches.find(m => m.id === byLocation.id)) {
         matches.push({ ...byLocation, matchType: 'NAME_LOCATION', confidence: 'MEDIUM' });
       }
     }
 
-    // 3. Check by phone (possible duplicate)
+    // 3. Phone (possible duplicate)
     if (data.phone) {
-      const byPhone = await this.prisma.beneficiary.findFirst({
-        where: {
-          phone: data.phone,
-          ...(data.excludeId ? { id: { not: data.excludeId } } : {}),
-        },
-        select: { id: true, fullName: true, uhid: true, district: true, village: true },
-      });
+      const byPhone = await this.prisma.beneficiary.findFirst({ where: { phone: data.phone, ...notSelf }, select });
       if (byPhone && !matches.find(m => m.id === byPhone.id)) {
         matches.push({ ...byPhone, matchType: 'PHONE', confidence: 'LOW' });
       }
@@ -97,32 +118,33 @@ export class BeneficiariesService {
     return { isDuplicate: matches.length > 0, matches };
   }
 
-  // ── Create ───────────────────────────────────────────────────────────────
-  async create(dto: any, createdById?: number) {
-    // Generate UHID if not provided
-    const uhid = dto.uhid || await this.generateUHID(dto.district);
+  private async assertAadhaarUnique(raw: string | undefined, excludeId?: number) {
+    const aadhaar = normalizeAadhaar(raw);
+    if (!aadhaar) return;
+    const existing = await this.prisma.beneficiary.findFirst({
+      where: { aadhaarHash: hashAadhaar(aadhaar), ...(excludeId ? { id: { not: excludeId } } : {}) },
+      select: { uhid: true, referenceNumber: true, fullName: true },
+    });
+    if (existing) {
+      throw new ConflictException(
+        `Duplicate Aadhaar detected. Beneficiary already registered as ${existing.uhid ?? existing.referenceNumber} — ${existing.fullName}`,
+      );
+    }
+  }
 
-    // Generate referenceNumber if not provided
+  // ── Create ───────────────────────────────────────────────────────────────
+  async create(dto: any, user?: RequestUser) {
+    dto = this.applyOwnScope(dto, user);
+    await this.assertAadhaarUnique(dto.aadhaarNumber);
+    const uhid = dto.uhid || await this.generateUHID(dto.district);
     const referenceNumber = dto.referenceNumber || this.generateReferenceNumber();
 
-    // Check for duplicates (warn but don't block unless Aadhaar match)
-    if (dto.aadhaarNumber) {
-      const existing = await this.prisma.beneficiary.findFirst({
-        where: { aadhaarNumber: dto.aadhaarNumber },
-      });
-      if (existing) {
-        throw new ConflictException(
-          `Duplicate Aadhaar detected. Beneficiary already registered as ${existing.uhid} — ${existing.fullName}`
-        );
-      }
-    }
-
-    return this.prisma.beneficiary.create({
+    const created = await this.prisma.beneficiary.create({
       data: {
         fullName: dto.fullName,
         uhid,
         referenceNumber,
-        aadhaarNumber: dto.aadhaarNumber || null,
+        ...aadhaarColumns(dto.aadhaarNumber),
         gender: dto.gender || null,
         age: dto.age || null,
         phone: dto.phone || null,
@@ -144,67 +166,60 @@ export class BeneficiariesService {
         status: dto.status || 'IDENTIFIED',
         sanctionedAmount: dto.sanctionedAmount || 0,
         remarks: dto.remarks || null,
+        agency: dto.agency || null,
         schemeId: dto.schemeId || null,
         projectId: dto.projectId || null,
-        createdById: createdById || null,
+        createdById: user?.userId || null,
       },
-      include: {
-        scheme: { select: { id: true, title: true, code: true } },
-        project: { select: { id: true, name: true } },
-      },
+      include: LIST_INCLUDE,
     });
+    return stripAadhaar(created);
   }
 
   // ── Update ───────────────────────────────────────────────────────────────
-  async update(id: number, dto: any) {
-    // Check Aadhaar duplicate if changing it
-    if (dto.aadhaarNumber) {
-      const existing = await this.prisma.beneficiary.findFirst({
-        where: { aadhaarNumber: dto.aadhaarNumber, id: { not: id } },
-      });
-      if (existing) {
-        throw new ConflictException(
-          `Aadhaar already registered under ${existing.uhid} — ${existing.fullName}`
-        );
-      }
-    }
+  async update(id: number, dto: any, user?: RequestUser) {
+    await this.findInScope(id, user);
+    dto = this.applyOwnScope(dto, user);
 
     const updateData: any = {};
-    const fields = [
-      'fullName', 'gender', 'age', 'phone', 'aadhaarNumber',
-      'district', 'block', 'village', 'latitude', 'longitude',
-      'landHolding', 'landType', 'khasraNumber',
-      'fpoName', 'fpoMemberId',
-      'isYouth', 'isWoman', 'isBpl', 'category',
-      'applicationStatus', 'status', 'sanctionedAmount', 'remarks',
-      'schemeId', 'projectId',
-    ];
-    fields.forEach(f => { if (dto[f] !== undefined) updateData[f] = dto[f]; });
+    UPDATABLE_FIELDS.forEach(f => { if (dto[f] !== undefined) updateData[f] = dto[f]; });
+    if (!isProjectWide(user)) {
+      // Keep the record inside the user's own district / agency.
+      if (user!.accessLevel === AccessLevel.PIU) updateData.agency = user!.piu;
+      else updateData.district = user!.district;
+    }
+    // Aadhaar only changes when a new number is typed; a masked value or blank leaves it as is.
+    if (dto.aadhaarNumber && /^\d[\d\s-]*$/.test(String(dto.aadhaarNumber))) {
+      await this.assertAadhaarUnique(dto.aadhaarNumber, id);
+      Object.assign(updateData, aadhaarColumns(dto.aadhaarNumber));
+    }
 
-    return this.prisma.beneficiary.update({
-      where: { id },
-      data: updateData,
-      include: {
-        scheme: { select: { id: true, title: true, code: true } },
-        project: { select: { id: true, name: true } },
-      },
-    });
+    const updated = await this.prisma.beneficiary.update({ where: { id }, data: updateData, include: LIST_INCLUDE });
+    return stripAadhaar(updated);
   }
 
-  // ── Find All ─────────────────────────────────────────────────────────────
-  async findAll(filters?: {
+  // ── Find All (paged) ─────────────────────────────────────────────────────
+  // The register holds tens of thousands of portal applications, so this
+  // always returns one page plus the total matching count.
+  async findAll(filters: {
     district?: string;
+    block?: string;
     status?: string;
     category?: string;
     applicationStatus?: string;
+    schemeId?: number;
     search?: string;
-  }) {
-    const where: any = {};
-    if (filters?.district) where.district = filters.district;
-    if (filters?.status) where.status = filters.status;
-    if (filters?.category) where.category = filters.category;
-    if (filters?.applicationStatus) where.applicationStatus = filters.applicationStatus;
-    if (filters?.search) {
+    page?: number;
+    pageSize?: number;
+  } = {}, user?: RequestUser) {
+    const where: Prisma.BeneficiaryWhereInput = {};
+    if (filters.district) where.district = filters.district;
+    if (filters.block) where.block = filters.block;
+    if (filters.status) where.status = filters.status as BeneficiaryStatus;
+    if (filters.category) where.category = filters.category as BeneficiaryCategory;
+    if (filters.applicationStatus) where.applicationStatus = filters.applicationStatus as ApplicationStatus;
+    if (filters.schemeId) where.schemeId = filters.schemeId;
+    if (filters.search) {
       where.OR = [
         { fullName: { contains: filters.search, mode: 'insensitive' } },
         { uhid: { contains: filters.search, mode: 'insensitive' } },
@@ -212,27 +227,95 @@ export class BeneficiariesService {
         { phone: { contains: filters.search } },
       ];
     }
+    const scoped = { AND: [where, beneficiaryScope(user)] };
+    const pageSize = Math.min(Math.max(filters.pageSize || 50, 1), 500);
+    const page = Math.max(filters.page || 1, 1);
 
-    return this.prisma.beneficiary.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        scheme: { select: { id: true, title: true, code: true } },
-        project: { select: { id: true, name: true } },
+    const [items, total] = await Promise.all([
+      this.prisma.beneficiary.findMany({
+        where: scoped,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: LIST_INCLUDE,
+      }),
+      this.prisma.beneficiary.count({ where: scoped }),
+    ]);
+    return { items: items.map(stripAadhaar), total, page, pageSize };
+  }
+
+  // ── Stats: counts computed in the database ───────────────────────────────
+  // Used by the Beneficiaries, Map and Reports pages instead of downloading
+  // every record and counting in the browser. Limited to the user's scope.
+  async getStats(user?: RequestUser) {
+    const counts = Prisma.raw(`
+      count(*)::int AS total,
+      count(*) FILTER (WHERE "applicationStatus" = 'APPROVED')::int AS approved,
+      count(*) FILTER (WHERE "applicationStatus" = 'PENDING')::int AS pending,
+      count(*) FILTER (WHERE "applicationStatus" = 'REVERTED')::int AS reverted,
+      count(*) FILTER (WHERE "applicationStatus" = 'REJECTED')::int AS rejected,
+      count(*) FILTER (WHERE "isWoman")::int AS women,
+      count(*) FILTER (WHERE lower(gender) = 'male')::int AS men,
+      count(*) FILTER (WHERE "isYouth")::int AS youth,
+      count(*) FILTER (WHERE "isBpl")::int AS bpl,
+      count(*) FILTER (WHERE status = 'SUPPORTED')::int AS supported,
+      count(*) FILTER (WHERE category = 'SC')::int AS sc,
+      count(*) FILTER (WHERE category = 'ST')::int AS st,
+      count(*) FILTER (WHERE category = 'OBC')::int AS obc,
+      count(*) FILTER (WHERE category = 'PHH')::int AS phh,
+      count(*) FILTER (WHERE category = 'GENERAL')::int AS general,
+      count(*) FILTER (WHERE latitude IS NOT NULL)::int AS "withGps",
+      coalesce(sum("sanctionedAmount"), 0)::float AS "sanctionedAmount"`);
+    const scope = beneficiaryScopeSql(user);
+    const [totals, byDistrict, byCategory, byScheme, byAgency] = await Promise.all([
+      this.prisma.$queryRaw<any[]>`SELECT ${counts} FROM "Beneficiary" WHERE ${scope}`,
+      this.prisma.$queryRaw<any[]>`SELECT coalesce(district, 'Unknown') AS district, ${counts} FROM "Beneficiary" WHERE ${scope} GROUP BY 1 ORDER BY total DESC`,
+      this.prisma.$queryRaw<any[]>`SELECT category::text AS category, ${counts} FROM "Beneficiary" WHERE ${scope} GROUP BY 1 ORDER BY total DESC`,
+      this.prisma.$queryRaw<any[]>`SELECT "schemeId", ${counts} FROM "Beneficiary" WHERE ${scope} GROUP BY 1 ORDER BY total DESC`,
+      this.prisma.$queryRaw<any[]>`SELECT coalesce(agency, 'Not recorded') AS agency, ${counts} FROM "Beneficiary" WHERE ${scope} GROUP BY 1 ORDER BY total DESC`,
+    ]);
+    return { totals: totals[0], byDistrict, byCategory, byScheme, byAgency };
+  }
+
+  // ── Export: the full register as compact rows (for Excel downloads) ──────
+  async exportRegister(user?: RequestUser) {
+    const columns = [
+      'referenceNumber', 'uhid', 'fullName', 'gender', 'age', 'category', 'applicationStatus', 'status',
+      'district', 'block', 'village', 'isWoman', 'isYouth', 'isBpl', 'phone',
+      'sanctionedAmount', 'scheme', 'agency', 'createdAt',
+    ];
+    const rows = await this.prisma.beneficiary.findMany({
+      where: beneficiaryScope(user),
+      orderBy: [{ district: 'asc' }, { id: 'asc' }],
+      select: {
+        referenceNumber: true, uhid: true, fullName: true, gender: true, age: true, category: true,
+        applicationStatus: true, status: true, district: true, block: true, village: true,
+        isWoman: true, isYouth: true, isBpl: true, phone: true, sanctionedAmount: true,
+        scheme: { select: { title: true } }, agency: true, createdAt: true,
       },
     });
+    return {
+      columns,
+      rows: rows.map((r) => [
+        r.referenceNumber, r.uhid, r.fullName, r.gender, r.age, r.category, r.applicationStatus, r.status,
+        r.district, r.block, r.village, r.isWoman, r.isYouth, r.isBpl, r.phone,
+        r.sanctionedAmount, r.scheme?.title ?? null, r.agency, r.createdAt,
+      ]),
+    };
   }
 
   // ── Update Status ────────────────────────────────────────────────────────
-  async updateStatus(id: number, status: string) {
-    return this.prisma.beneficiary.update({
+  async updateStatus(id: number, status: string, user?: RequestUser) {
+    await this.findInScope(id, user);
+    const updated = await this.prisma.beneficiary.update({
       where: { id },
       data: { status: status as BeneficiaryStatus },
     });
+    return stripAadhaar(updated);
   }
 
   // ── Bulk Import ──────────────────────────────────────────────────────────
-  async bulkImport(rows: any[], createdById?: number): Promise<{
+  async bulkImport(rows: any[], user?: RequestUser): Promise<{
     imported: number;
     skipped: number;
     errors: { row: number; reason: string; data: any }[];
@@ -241,36 +324,33 @@ export class BeneficiariesService {
     const batchId = `BATCH-${Date.now()}`;
     let imported = 0;
     let skipped = 0;
+    // Never echo Aadhaar numbers back in error reports.
+    const safe = (row: any) => ({ ...row, aadhaarNumber: row?.aadhaarNumber ? '***' : undefined });
 
     for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
+      const row = this.applyOwnScope({ ...rows[i], district: rows[i]?.district?.trim() }, user);
       const rowNum = i + 2; // 1-indexed + header row
 
       try {
-        // Validate required fields
         if (!row.fullName?.trim()) {
-          errors.push({ row: rowNum, reason: 'fullName is required', data: row });
+          errors.push({ row: rowNum, reason: 'fullName is required', data: safe(row) });
           skipped++;
           continue;
         }
 
-        // Check Aadhaar duplicate
-        if (row.aadhaarNumber) {
+        const aadhaar = normalizeAadhaar(row.aadhaarNumber);
+        if (aadhaar) {
           const existing = await this.prisma.beneficiary.findFirst({
-            where: { aadhaarNumber: row.aadhaarNumber.trim() },
+            where: { aadhaarHash: hashAadhaar(aadhaar) },
+            select: { uhid: true, referenceNumber: true },
           });
           if (existing) {
-            errors.push({
-              row: rowNum,
-              reason: `Duplicate Aadhaar — already registered as ${existing.uhid}`,
-              data: row,
-            });
+            errors.push({ row: rowNum, reason: `Duplicate Aadhaar — already registered as ${existing.uhid ?? existing.referenceNumber}`, data: safe(row) });
             skipped++;
             continue;
           }
         }
 
-        // Lookup scheme by code if provided
         let schemeId: number | null = null;
         if (row.schemeCode) {
           const scheme = await this.prisma.scheme.findFirst({
@@ -279,20 +359,16 @@ export class BeneficiariesService {
           if (scheme) schemeId = scheme.id;
         }
 
-        // Generate UHID
-        const uhid = await this.generateUHID(row.district?.trim());
-        const referenceNumber = this.generateReferenceNumber();
-
         await this.prisma.beneficiary.create({
           data: {
             fullName: row.fullName.trim(),
-            uhid,
-            referenceNumber,
-            aadhaarNumber: row.aadhaarNumber?.trim() || null,
+            uhid: await this.generateUHID(row.district),
+            referenceNumber: this.generateReferenceNumber(),
+            ...aadhaarColumns(aadhaar),
             gender: row.gender?.trim() || null,
             age: row.age ? parseInt(row.age) : null,
             phone: row.phone?.trim() || null,
-            district: row.district?.trim() || null,
+            district: row.district || null,
             block: row.block?.trim() || null,
             village: row.village?.trim() || null,
             latitude: row.latitude ? parseFloat(row.latitude) : null,
@@ -307,17 +383,18 @@ export class BeneficiariesService {
             isBpl: ['yes','y','true','1'].includes(String(row.isBpl || '').toLowerCase()),
             category: (['SC','ST','OBC','PHH','GENERAL'].includes(row.category?.toUpperCase())
               ? row.category.toUpperCase() : 'GENERAL') as BeneficiaryCategory,
-            applicationStatus: (['PENDING','APPROVED','REVERTED'].includes(row.applicationStatus?.toUpperCase())
+            applicationStatus: (['PENDING','APPROVED','REVERTED','REJECTED'].includes(row.applicationStatus?.toUpperCase())
               ? row.applicationStatus.toUpperCase() : 'PENDING') as ApplicationStatus,
             status: 'IDENTIFIED' as BeneficiaryStatus,
+            agency: row.agency || null,
             importBatchId: batchId,
             schemeId,
-            createdById: createdById || null,
+            createdById: user?.userId || null,
           },
         });
         imported++;
       } catch (err: any) {
-        errors.push({ row: rowNum, reason: err.message || 'Unknown error', data: row });
+        errors.push({ row: rowNum, reason: err.message || 'Unknown error', data: safe(row) });
         skipped++;
       }
     }
@@ -326,22 +403,15 @@ export class BeneficiariesService {
   }
 
   // ── Summary ──────────────────────────────────────────────────────────────
-  async getSummary() {
+  async getSummary(user?: RequestUser) {
+    const where = beneficiaryScope(user);
     const [total, byStatus, byCategory, byDistrict] = await Promise.all([
-      this.prisma.beneficiary.count(),
+      this.prisma.beneficiary.count({ where }),
+      this.prisma.beneficiary.groupBy({ by: ['applicationStatus'], where, _count: { applicationStatus: true } }),
+      this.prisma.beneficiary.groupBy({ by: ['category'], where, _count: { category: true } }),
       this.prisma.beneficiary.groupBy({
-        by: ['applicationStatus'],
-        _count: { applicationStatus: true },
-      }),
-      this.prisma.beneficiary.groupBy({
-        by: ['category'],
-        _count: { category: true },
-      }),
-      this.prisma.beneficiary.groupBy({
-        by: ['district'],
-        _count: { district: true },
-        orderBy: { _count: { district: 'desc' } },
-        take: 10,
+        by: ['district'], where, _count: { district: true },
+        orderBy: { _count: { district: 'desc' } }, take: 10,
       }),
     ]);
 

@@ -1,13 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PriorityLevel, ProjectStatus } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { AccessLevel } from '@prisma/client';
+import { RequestUser, isProjectWide, projectScope } from '../common/access-scope';
 
 @Injectable()
 export class ProjectsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(createProjectDto: CreateProjectDto, createdById?: number) {
+  async create(createProjectDto: CreateProjectDto, createdById?: number, user?: RequestUser) {
+    // District / PIU users can only create projects in their own area.
+    if (user && !isProjectWide(user)) {
+      if (user.accessLevel === AccessLevel.PIU) createProjectDto = { ...createProjectDto, department: user.piu! };
+      else createProjectDto = { ...createProjectDto, district: user.district! };
+    }
     return this.prisma.project.create({
       data: {
         name: createProjectDto.name,
@@ -37,8 +44,9 @@ export class ProjectsService {
     });
   }
 
-  async findAll() {
+  async findAll(user?: RequestUser) {
     return this.prisma.project.findMany({
+      where: projectScope(user),
       orderBy: { createdAt: 'desc' },
       include: {
         scheme: {
@@ -58,7 +66,10 @@ export class ProjectsService {
     description?: string,
     utilizedBudget?: number,
     achievedCount?: number,
+    user?: RequestUser,
   ) {
+    const found = await this.prisma.project.findFirst({ where: { AND: [{ id }, projectScope(user)] }, select: { id: true } });
+    if (!found) throw new NotFoundException('Project not found');
     return this.prisma.project.update({
       where: { id },
       data: {
@@ -71,13 +82,15 @@ export class ProjectsService {
     });
   }
 
-  async getSummary() {
+  async getSummary(user?: RequestUser) {
+    const where = projectScope(user);
     const [statusBreakdown, priorityBreakdown, departmentBreakdown, districtBreakdown, financials] = await Promise.all([
-      this.prisma.project.groupBy({ by: ['status'], _count: { status: true } }),
-      this.prisma.project.groupBy({ by: ['priority'], _count: { priority: true } }),
-      this.prisma.project.groupBy({ by: ['department'], _count: { department: true } }),
-      this.prisma.project.groupBy({ by: ['district'], _count: { district: true } }),
+      this.prisma.project.groupBy({ by: ['status'], where, _count: { status: true } }),
+      this.prisma.project.groupBy({ by: ['priority'], where, _count: { priority: true } }),
+      this.prisma.project.groupBy({ by: ['department'], where, _count: { department: true } }),
+      this.prisma.project.groupBy({ by: ['district'], where, _count: { district: true } }),
       this.prisma.project.aggregate({
+        where,
         _sum: {
           budget: true,
           utilizedBudget: true,

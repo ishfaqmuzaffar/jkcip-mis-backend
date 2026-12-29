@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { RequestUser, approvalScope } from '../common/access-scope';
 import { ApprovalStatus, PriorityLevel } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { CreateApprovalDto } from './dto/create-approval.dto';
@@ -28,8 +29,9 @@ export class ApprovalsService {
     });
   }
 
-  async findAll() {
+  async findAll(user?: RequestUser) {
     return this.prisma.approval.findMany({
+      where: approvalScope(user),
       orderBy: { createdAt: 'desc' },
       include: {
         project: { select: { id: true, name: true, code: true } },
@@ -45,7 +47,10 @@ export class ApprovalsService {
     reviewedById?: number,
     priority?: PriorityLevel,
     remarks?: string,
+    user?: RequestUser,
   ) {
+    const found = await this.prisma.approval.findFirst({ where: { AND: [{ id }, approvalScope(user)] }, select: { id: true } });
+    if (!found) throw new NotFoundException('Approval not found');
     return this.prisma.approval.update({
       where: { id },
       data: {
@@ -61,11 +66,12 @@ export class ApprovalsService {
     });
   }
 
-  async getSummary() {
+  async getSummary(user?: RequestUser) {
+    const where = approvalScope(user);
     const [statusBreakdown, priorityBreakdown, departmentBreakdown] = await Promise.all([
-      this.prisma.approval.groupBy({ by: ['status'], _count: { status: true } }),
-      this.prisma.approval.groupBy({ by: ['priority'], _count: { priority: true } }),
-      this.prisma.approval.groupBy({ by: ['department'], _count: { department: true } }),
+      this.prisma.approval.groupBy({ by: ['status'], where, _count: { status: true } }),
+      this.prisma.approval.groupBy({ by: ['priority'], where, _count: { priority: true } }),
+      this.prisma.approval.groupBy({ by: ['department'], where, _count: { department: true } }),
     ]);
 
     return {

@@ -12,13 +12,13 @@ export class ApprovalsController {
   constructor(private readonly approvalsService: ApprovalsService) {}
 
   @Get()
-  findAll() {
-    return this.approvalsService.findAll();
+  findAll(@Req() req: any) {
+    return this.approvalsService.findAll(req.user);
   }
 
   @Get('summary')
-  getSummary() {
-    return this.approvalsService.getSummary();
+  getSummary(@Req() req: any) {
+    return this.approvalsService.getSummary(req.user);
   }
 
   @Post()
@@ -40,6 +40,7 @@ export class ApprovalsController {
       req.user?.userId,
       updateDto.priority,
       updateDto.remarks,
+      req.user,
     );
   }
 }
