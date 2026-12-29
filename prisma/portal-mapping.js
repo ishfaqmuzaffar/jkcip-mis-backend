@@ -124,6 +124,8 @@ function mapPortalRecord(r, schemeFor) {
     status,
     sanctionedAmount: Number(r.subsidy_release_amount) || 0,
     approvedAt: r.is_approved ? date(r.dio_approval_date) : null,
+    subsidyReleasedAt: r.is_approved_by_dio_release_subsidy ? date(r.subsidy_release_date) : null,
+    rejectedAt: applicationStatus === 'REJECTED' ? date(r.dio_rejection_date) : null,
     remarks: remarks.join(' '),
     importBatchId: BATCH_ID,
     schemeId: schemeFor(r),

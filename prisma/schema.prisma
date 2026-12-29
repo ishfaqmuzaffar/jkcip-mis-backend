@@ -275,6 +275,8 @@ model Beneficiary {
   remarks           String?
   importBatchId     String?              // track bulk imports
   sourceHash        String?              // portal sync: fingerprint of the mapped portal record
+  subsidyReleasedAt DateTime?            // when the DIO released the subsidy (portal)
+  rejectedAt        DateTime?            // when the application was rejected (portal)
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
   schemeId          Int?
@@ -297,6 +299,9 @@ model Beneficiary {
   @@index([aadhaarHash])
   @@index([agency])
   @@index([block])
+  @@index([createdAt])
+  @@index([approvedAt])
+  @@index([subsidyReleasedAt])
   @@index([importBatchId])
   @@index([isYouth])
   @@index([isWoman])
