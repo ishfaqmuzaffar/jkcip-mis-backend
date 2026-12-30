@@ -482,6 +482,8 @@ model AWPB {
   q2Budget      Float         @default(0)
   q3Budget      Float         @default(0)
   q4Budget      Float         @default(0)
+  // Reporting cutoff date for lines[].q1Achieved..q4Achieved (e.g. PMU reports "as of 30 Sep").
+  physicalAsOfDate DateTime?
   remarks       String?
   submittedAt   DateTime?
   approvedAt    DateTime?
@@ -513,6 +515,15 @@ model AWPBLine {
   q2Budget       Float         @default(0)
   q3Budget       Float         @default(0)
   q4Budget       Float         @default(0)
+  // Physical achievement against q1Target..q4Target, as reported by PMU. Null means
+  // not yet reported for that quarter (as opposed to 0, which means reported as nil).
+  q1Achieved     Float?
+  q2Achieved     Float?
+  q3Achieved     Float?
+  q4Achieved     Float?
+  // Regional split of achievement to date, only populated where the source report gave one.
+  kashmirAchieved Float?
+  jammuAchieved   Float?
   remarks        String?
   sortOrder      Int           @default(0)
   awpbId         Int
