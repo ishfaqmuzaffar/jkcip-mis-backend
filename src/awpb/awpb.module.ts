@@ -5,5 +5,6 @@ import { AWPBService } from './awpb.service';
 @Module({
   controllers: [AWPBController],
   providers: [AWPBService],
+  exports: [AWPBService],
 })
 export class AWPBModule {}

@@ -19,6 +19,7 @@ import { SurveyModule } from './survey/survey.module';
 import { MprModule } from './mpr/mpr.module';
 import { PortalSyncModule } from './portal-sync/portal-sync.module';
 import { GisModule } from './gis/gis.module';
+import { ReportsModule } from './reports/reports.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
@@ -41,6 +42,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     MprModule,
     PortalSyncModule,
     GisModule,
+    ReportsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
