@@ -68,7 +68,7 @@ export class SchemesService {
   }
 
   async findAll() {
-    return this.prisma.scheme.findMany({
+    const schemes = await this.prisma.scheme.findMany({
       orderBy: { createdAt: 'desc' },
       include: {
         subComponent: {                   // ← NEW: include component hierarchy
@@ -79,6 +79,20 @@ export class SchemesService {
         },
       },
     });
+    // _count.beneficiaries is every linked application; approvedBeneficiaries is the
+    // live approved subset — achievedBeneficiaries on the row itself is a static field
+    // the portal import never populates, so neither UI value should rely on it.
+    const approvedBySchemeId = await this.approvedCountsBySchemeId();
+    return schemes.map((s) => ({ ...s, approvedBeneficiaries: approvedBySchemeId.get(s.id) ?? 0 }));
+  }
+
+  private async approvedCountsBySchemeId() {
+    const rows = await this.prisma.beneficiary.groupBy({
+      by: ['schemeId'],
+      where: { applicationStatus: 'APPROVED' },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.schemeId, r._count._all]));
   }
 
   async updateStatus(id: number, status: SchemeStatus, description?: string) {

@@ -6,7 +6,7 @@ export class ComponentService {
   constructor(private readonly prisma: PrismaService) {}
 
   async findAll() {
-    return this.prisma.component.findMany({
+    const components = await this.prisma.component.findMany({
       include: {
         subComponents: {
           include: {
@@ -21,6 +21,17 @@ export class ComponentService {
       },
       orderBy: { sortOrder: 'asc' },
     });
+    const approvedBySchemeId = await this.approvedCountsBySchemeId();
+    return components.map((comp) => ({
+      ...comp,
+      subComponents: comp.subComponents.map((sub) => ({
+        ...sub,
+        schemes: sub.schemes.map((scheme) => ({
+          ...scheme,
+          approvedBeneficiaries: approvedBySchemeId.get(scheme.id) ?? 0,
+        })),
+      })),
+    }));
   }
 
   async findOne(id: number) {
@@ -28,13 +39,41 @@ export class ComponentService {
       where: { id },
       include: {
         subComponents: {
-          include: { schemes: true },
+          include: {
+            schemes: {
+              include: {
+                _count: { select: { beneficiaries: true } },
+              },
+            },
+          },
           orderBy: { sortOrder: 'asc' },
         },
       },
     });
     if (!component) throw new NotFoundException(`Component #${id} not found`);
-    return component;
+    const approvedBySchemeId = await this.approvedCountsBySchemeId();
+    return {
+      ...component,
+      subComponents: component.subComponents.map((sub) => ({
+        ...sub,
+        schemes: sub.schemes.map((scheme) => ({
+          ...scheme,
+          approvedBeneficiaries: approvedBySchemeId.get(scheme.id) ?? 0,
+        })),
+      })),
+    };
+  }
+
+  // _count.beneficiaries (where included) is every linked application; approvedBeneficiaries
+  // is the live approved subset. Scheme.achievedBeneficiaries/targetBeneficiaries are static
+  // fields the portal import never populates, so the UI should not rely on them.
+  private async approvedCountsBySchemeId() {
+    const rows = await this.prisma.beneficiary.groupBy({
+      by: ['schemeId'],
+      where: { applicationStatus: 'APPROVED' },
+      _count: { _all: true },
+    });
+    return new Map(rows.map((r) => [r.schemeId, r._count._all]));
   }
 
   async create(dto: any) {
