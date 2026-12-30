@@ -19,6 +19,28 @@ const DUPLICATE_CODES = [
   'OP32-HDR-BSM',    // duplicate of OP32-BSM
   'OP33-HDR-SEED',   // duplicate of OP33-SEED
   'OP33-HDR-SCALE',  // duplicate of OP33-SCALE
+  // The remaining 19 "-HDR-" indicators from seed-missing-26.js, found later:
+  // same oversight (group/header row seeded as its own trackable indicator),
+  // left in place by the first pass of this cleanup.
+  'OR-HDR-1',        // duplicate of OR-1-T ("Total persons receiving services")
+  'OR-HDR-1B',       // duplicate of OR-1B-HM ("1.b Estimated household members reached")
+  'OR-HDR-1A',       // duplicate of OR-1A-TH ("1.a Total households reached")
+  'GL-HDR-INC',      // duplicate of GL-1 ("Households with more than 70% increase in income (%)")
+  'GL-HDR-PROD',     // duplicate of GL-2 (CI 1.2.4)
+  'GL-HDR-PRDV',     // duplicate of GL-3 (productivity increase)
+  'DO-HDR-PROD',     // non-measurable umbrella label over the 7 crop-specific DO-*-P productivity indicators
+  'DO-HDR-GRADE',    // non-measurable umbrella label over the 7 crop-specific DO-*-A grade indicators
+  'OC1-HDR-221',     // duplicate of OC1-221-T ("Total persons with new jobs")
+  'OC1-HDR-224',     // duplicate of OC1-224-TM/OC1-224-PO (CI 2.2.4)
+  'OC2-HDR-322',     // duplicate of OC2-322-HH ("Households adopting sustainable practices (number)")
+  'OC3-HDR-FGP',     // duplicate of OC3-FGP ("% of farmers reporting increase in farm gate prices")
+  'OC3-HDR-222',     // duplicate of OC3-222 ("Rural enterprises reporting increase in profit (%)")
+  'OC3-HDR-STRT',    // duplicate of OC3-YUTH ("% of start-ups supported with youth ownership")
+  'OC4-HDR-WOOL',    // duplicate of OC4-WOOL ("% of pastoralists reporting improvements in wool prices")
+  'OC4-HDR-LIV',     // duplicate of OC4-LIV ("% of vulnerable HHs reporting livelihood diversification")
+  'OC4-HDR-YUTH',    // duplicate of OC4-YUTH ("% of youth clubs participating in community action")
+  'OP42-HDR-VUL',    // duplicate of OP42-VUL ("No. of persons from vulnerable communities supported...")
+  'OP42-HDR-CLUB',   // duplicate of OP42-CLUB ("Number of youth clubs supported")
 ];
 
 async function main() {
@@ -44,11 +66,6 @@ async function main() {
   const after = await prisma.indicator.count();
   console.log(`\nRemoved: ${removed}`);
   console.log(`Indicators after: ${after}`);
-  if (after === 130) {
-    console.log('✅ Perfect — 130 indicators, matching the official JKCIP logframe.');
-  } else {
-    console.log(`ℹ Target is 130. Difference: ${after - 130}`);
-  }
 }
 
 main()
