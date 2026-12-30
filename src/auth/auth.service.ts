@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RequestUser } from '../common/access-scope';
+import { MfaService } from './mfa.service';
 
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
@@ -26,6 +27,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly mfa: MfaService,
   ) {}
 
   /** Admin-only account creation (the old public sign-up let anyone pick their own role). */
@@ -76,6 +78,16 @@ export class AuthService {
     }
 
     if (user.status !== 'ACTIVE') return fail('inactive account', user.id);
+
+    if (user.mfaEnabled) {
+      // Password is correct, but the session isn't granted until the second factor
+      // checks out. Don't reset failedLoginCount yet — verifyLogin reuses the same
+      // lockout counter for bad MFA codes, and resetting it here would let a MFA
+      // brute-force attempt start with a fresh allowance every time.
+      await this.audit.log({ userId: user.id, userEmail: user.email, action: 'LOGIN_PASSWORD_OK_MFA_PENDING', entity: 'auth', path: '/api/auth/login', method: 'POST', statusCode: 200, ip });
+      const mfaToken = await this.mfa.issuePendingToken(user.id);
+      return { mfaRequired: true, mfaToken };
+    }
 
     await this.prisma.user.update({
       where: { id: user.id },

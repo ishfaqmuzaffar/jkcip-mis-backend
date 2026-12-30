@@ -147,6 +147,13 @@ model User {
   lockedUntil        DateTime?
   lastLoginAt        DateTime?
   passwordChangedAt  DateTime?
+  // MFA (TOTP, RFC 6238). mfaSecret is AES-256-GCM ciphertext (see common/mfa-crypto.ts),
+  // set as soon as setup starts but not enforced at login until mfaEnabled flips true on
+  // confirmation. mfaBackupCodes are bcrypt hashes of one-time recovery codes, each
+  // removed from the array once used.
+  mfaEnabled         Boolean                 @default(false)
+  mfaSecret          String?
+  mfaBackupCodes     String[]                @default([])
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   auditLogs          AuditLog[]
@@ -159,6 +166,7 @@ model User {
   awpbs                AWPB[]                  @relation("AWPBCreatedBy")
   awpbHistory          AWPBHistory[]            @relation("AWPBHistoryUser")
   mprConflicts         MprConflict[]            @relation("MprConflictResolver")
+  secapScreenings      SecapScreening[]         @relation("SecapScreenedBy")
 }
 
 // ─── Scheme (added subComponentId) ───────────────────────────────────────────
@@ -219,6 +227,7 @@ model Project {
   createdBy        User?         @relation("ProjectCreatedBy", fields: [createdById], references: [id])
   beneficiaries    Beneficiary[]
   approvals        Approval[]
+  secapScreening   SecapScreening?
 
   @@index([department])
   @@index([district])
@@ -766,4 +775,50 @@ model PortalSyncRun {
   message       String?
 
   @@index([startedAt])
+}
+
+// ─── SECAP (IFAD Social, Environmental and Climate Assessment Procedures) ─────
+// One screening per Project (the site-specific sub-project: a nursery, a water
+// management structure, an enterprise unit — the unit SECAP screening actually
+// applies to, not the broader Scheme/Component). The RFP references SECAP only
+// as a general IFAD compliance requirement (Section 6, alongside RIMS and the
+// Gender Strategy) with no detailed spec, so the fields below follow IFAD's own
+// 2021 SECAP risk categories rather than a project-specific toolkit.
+
+enum SecapRiskLevel {
+  LOW
+  MODERATE
+  SUBSTANTIAL
+  HIGH
+}
+
+enum SecapStatus {
+  SCREENED
+  MITIGATION_IN_PROGRESS
+  MONITORING
+  CLOSED
+}
+
+model SecapScreening {
+  id                   Int            @id @default(autoincrement())
+  riskCategory         SecapRiskLevel @default(LOW)
+  climateRiskCategory  SecapRiskLevel @default(LOW)
+  status               SecapStatus    @default(SCREENED)
+  environmentalRisks   String?
+  socialRisks          String?
+  mitigationMeasures   String?
+  esmpRequired         Boolean        @default(false) // Environmental & Social Management Plan
+  fpicRequired         Boolean        @default(false) // Free, Prior and Informed Consent (indigenous peoples)
+  monitoringRemarks    String?
+  screeningDate        DateTime       @default(now())
+  lastMonitoredAt      DateTime?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  projectId            Int            @unique
+  screenedById         Int?
+  project              Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  screenedBy           User?          @relation("SecapScreenedBy", fields: [screenedById], references: [id])
+
+  @@index([riskCategory])
+  @@index([status])
 }

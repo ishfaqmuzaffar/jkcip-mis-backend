@@ -26,6 +26,7 @@ const PUBLIC_FIELDS = {
   lastLoginAt: true,
   lockedUntil: true,
   createdAt: true,
+  mfaEnabled: true,
 } as const;
 
 type UserInput = {

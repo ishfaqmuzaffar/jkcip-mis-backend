@@ -63,6 +63,13 @@ export function awpbScope(user?: RequestUser): Prisma.AWPBWhereInput {
   return user!.district ? { district: user!.district } : NOTHING;
 }
 
+/** Same rule as projectScope, nested through SecapScreening's project relation. */
+export function secapScope(user?: RequestUser): Prisma.SecapScreeningWhereInput {
+  if (isProjectWide(user)) return {};
+  if (user!.accessLevel === AccessLevel.PIU) return user!.piu ? { project: { department: user!.piu } } : NOTHING;
+  return user!.district ? { project: { district: user!.district } } : NOTHING;
+}
+
 /** Short human label, e.g. "Budgam district" or "PIU: Department of Agriculture Kashmir (DoAK)". */
 export function scopeLabel(user?: RequestUser): string {
   if (isProjectWide(user)) return 'All of JKCIP (PMU)';
