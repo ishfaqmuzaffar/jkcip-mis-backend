@@ -208,6 +208,8 @@ export class BeneficiariesService {
     category?: string;
     applicationStatus?: string;
     schemeId?: number;
+    componentId?: number;
+    subComponentId?: number;
     search?: string;
     page?: number;
     pageSize?: number;
@@ -219,6 +221,10 @@ export class BeneficiariesService {
     if (filters.category) where.category = filters.category as BeneficiaryCategory;
     if (filters.applicationStatus) where.applicationStatus = filters.applicationStatus as ApplicationStatus;
     if (filters.schemeId) where.schemeId = filters.schemeId;
+    // Component/sub-component filter narrower than a specific scheme ("activity"); all three
+    // can combine since they constrain the same scheme relation from different directions.
+    if (filters.subComponentId) where.scheme = { subComponentId: filters.subComponentId };
+    else if (filters.componentId) where.scheme = { subComponent: { componentId: filters.componentId } };
     if (filters.search) {
       where.OR = [
         { fullName: { contains: filters.search, mode: 'insensitive' } },

@@ -21,6 +21,8 @@ export class BeneficiariesController {
     @Query('category') category?: string,
     @Query('applicationStatus') applicationStatus?: string,
     @Query('schemeId') schemeId?: string,
+    @Query('componentId') componentId?: string,
+    @Query('subComponentId') subComponentId?: string,
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
@@ -28,6 +30,8 @@ export class BeneficiariesController {
     return this.svc.findAll({
       district, block, status, category, applicationStatus,
       schemeId: schemeId ? Number(schemeId) : undefined,
+      componentId: componentId ? Number(componentId) : undefined,
+      subComponentId: subComponentId ? Number(subComponentId) : undefined,
       search: search?.trim() || undefined,
       page: page ? Number(page) : undefined,
       pageSize: pageSize ? Number(pageSize) : undefined,
