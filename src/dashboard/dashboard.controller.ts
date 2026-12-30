@@ -30,4 +30,9 @@ export class DashboardController {
   getQuotaSummary(@Req() req: any) {
     return this.dashboardService.getQuotaSummary(req.user);
   }
+
+  @Get('role')
+  getRoleWidgets(@Req() req: any) {
+    return this.dashboardService.getRoleWidgets(req.user);
+  }
 }

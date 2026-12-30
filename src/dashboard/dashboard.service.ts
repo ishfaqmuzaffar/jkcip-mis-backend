@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  AccessLevel,
   ApprovalStatus,
   BeneficiaryStatus,
   PriorityLevel,
@@ -7,11 +8,17 @@ import {
   SchemeStatus,
 } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { RequestUser, approvalScope, beneficiaryScope, projectScope } from '../common/access-scope';
+import { RequestUser, approvalScope, beneficiaryScope, projectScope, scopeLabel } from '../common/access-scope';
+import { GisService } from '../gis/gis.service';
+import { AWPBService } from '../awpb/awpb.service';
 
 @Injectable()
 export class DashboardService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly gis: GisService,
+    private readonly awpb: AWPBService,
+  ) {}
 
   // Every figure is limited to the signed-in user's tier (see common/access-scope).
   async getStats(user?: RequestUser) {
@@ -224,6 +231,68 @@ export class DashboardService {
       women: { count: women, percent: this.toPercent(women, total) },
       bpl: { count: bpl, percent: this.toPercent(bpl, total) },
       general: { count: general, percent: this.toPercent(general, total) },
+    };
+  }
+
+  // ── Role/tier-specific widgets ────────────────────────────────────────────
+  // Everyone gets AWPB status and their pending-approvals queue (both already
+  // scoped). FIELD users additionally see their own recent entries and data-quality
+  // gaps instead of the project-wide duplicate/GPS summary, which is PIU/DISTRICT/PMU-level
+  // oversight they can't act on.
+  async getRoleWidgets(user?: RequestUser) {
+    const tier = user?.accessLevel ?? AccessLevel.PMU;
+
+    const [awpb, pendingApprovals] = await Promise.all([
+      this.awpb.getSummary(user),
+      this.prisma.approval.findMany({
+        where: { AND: [approvalScope(user), { status: ApprovalStatus.PENDING }] },
+        orderBy: [{ priority: 'desc' }, { dueDate: 'asc' }, { createdAt: 'desc' }],
+        take: 5,
+        select: {
+          id: true, title: true, referenceNo: true, department: true,
+          priority: true, dueDate: true, createdAt: true,
+        },
+      }),
+    ]);
+
+    const [dataQuality, duplicates] = tier === AccessLevel.FIELD
+      ? [null, null]
+      : await Promise.all([this.gis.gpsQuality(user!, {}), this.gis.duplicateSummary(user!, {})]);
+
+    let myEntries: {
+      last7Days: number; last30Days: number; missingGps: number; missingPhone: number;
+      recent: { id: number; fullName: string; uhid: string | null; referenceNumber: string; applicationStatus: string; createdAt: Date; district: string | null; village: string | null }[];
+    } | null = null;
+
+    if (user && tier === AccessLevel.FIELD) {
+      const mine = { createdById: user.userId };
+      const since = (days: number) => new Date(Date.now() - days * 86400000);
+      const [last7Days, last30Days, missingGps, missingPhone, recent] = await Promise.all([
+        this.prisma.beneficiary.count({ where: { AND: [mine, { createdAt: { gte: since(7) } }] } }),
+        this.prisma.beneficiary.count({ where: { AND: [mine, { createdAt: { gte: since(30) } }] } }),
+        this.prisma.beneficiary.count({ where: { AND: [mine, { OR: [{ latitude: null }, { longitude: null }] }] } }),
+        this.prisma.beneficiary.count({ where: { AND: [mine, { phone: null }] } }),
+        this.prisma.beneficiary.findMany({
+          where: mine,
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: {
+            id: true, fullName: true, uhid: true, referenceNumber: true,
+            applicationStatus: true, createdAt: true, district: true, village: true,
+          },
+        }),
+      ]);
+      myEntries = { last7Days, last30Days, missingGps, missingPhone, recent };
+    }
+
+    return {
+      accessLevel: tier,
+      scopeLabel: scopeLabel(user),
+      awpb,
+      pendingApprovals,
+      dataQuality,
+      duplicates,
+      myEntries,
     };
   }
 
